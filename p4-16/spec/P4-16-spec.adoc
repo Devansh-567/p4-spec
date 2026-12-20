@@ -37,6 +37,25 @@ programmers who are interested in understanding the syntax and
 semantics of the language at a deeper level.
 
 
+NOTE: As of March 2026, the P4 Language Design Working Group has
+_conditionally_ adopted https://github.com/kaist-plrg/p4-spectec[P4-SpecTec] as
+the official specification authoring toolchain. P4-SpecTec is a P4 language
+mechanization framework, consisting of (i) a formal, mechanized
+(machine-readable) specification of the P4 language, and (ii) a framework for
+executing the specification on P4 programs (for type checking and execution)
+and automatically generating a prose specification document from the formal
+specification. Under the adoption, updates to the P4 specification will be made
+to the mechanized specification, from which the prose specification document is
+automatically generated, and the updated specification will be tested against
+the P4 tests in the `p4c` compiler repository. The adoption is conditioned on
+documentation of the framework, improving user experience, integrating the
+framework with the current P4 specification maintenance workflow, and having a
+transitional period for the P4 community to adapt to the new framework and the
+specification document generated from it. The auto-generated specification
+document is available
+https://kaist-plrg.github.io/p4-spectec/p4/P4-16-spec-release.html[here].
+
+
 toc::[]
 
 
@@ -1365,6 +1384,9 @@ declaration. (This is a departure from P4~14~, which
 allows declarations in any order. This requirement significantly simplifies the implementation of
 compilers for P4, allowing compilers to use additional information
 about declared identifiers to resolve ambiguities.)
+Except for functions and methods, which may be overloaded, duplicate
+declarations of the same name within the same scope are not allowed.
+<<sec-name-resolution>> describes how names are resolved in P4.
 
 [#sec-stateful-elems]
 ==== Stateful elements
@@ -1773,6 +1795,52 @@ control p() {
 }
 ----
 
+Declaring a duplicate identifier in the same scope is disallowed. This is
+different from shadowing. Shadowing occurs when an identifier declared in an
+_inner_ scope has the same name as an identifier declared in an _outer_ scope.
+Duplicate declarations occur when two identifiers with the same name are
+declared in the _same_ scope.
+
+[source,p4]
+----
+const bit<4> x = 1;
+control p() {
+    const bit<8> x = 8;   // x declaration shadows global x
+    const bit<4> x = 4;   // Error: duplicate declaration of x
+    apply {}
+}
+----
+
+Functions and methods are the only P4 constructs that support overloading:
+there _can_ exist multiple methods with the same name in the same scope. When
+overloading is used, the compiler must be able to disambiguate at compile-time
+which method or function is being called, either by the number of arguments or
+by the names of the arguments, when calls are specifying argument names.
+Argument type information is _not_ used in disambiguating calls.
+
+[source,p4]
+----
+extern void f(in bit<8> x);
+extern void f(in bit<8> y); // allowed: different parameter names
+extern void f(in bit<16> x, in bit<8> y); // allowed: different number of parameters
+extern void f(in bit<16> x, in bit<8> y); // Error: duplicate declaration of previous function
+----
+
+Notice that overloading of abstract methods, parsers, controls, or packages is
+not allowed:
+
+[source,p4]
+----
+parser p(packet_in p, out bit<32> value) {
+  ...
+}
+
+// The following will cause an error about a duplicate declaration
+//parser p(packet_in p, out Headers headers) {
+//   ...
+//}
+----
+
 [#sec-name-visibility]
 === Visibility
 
@@ -1890,8 +1958,10 @@ Operations on values of type `match_kind` are described in
 ==== The Boolean type
 
 The Boolean type `bool` contains just two values, `false` and `true`.
-Boolean values are not integers or bit-strings. Operations that can
-be performed on booleans are described in Section <<sec-bool-exprs>>.
+Boolean values are not integers or bit-strings. Boolean values can be
+serialized and deserialized, where `false` is serialized as 0 and `true`
+is serialized as 1. Operations that can be performed on booleans are
+described in Section <<sec-bool-exprs>>.
 
 [#sec-string-type]
 ==== Strings
@@ -2822,28 +2892,6 @@ control d(packet_out b, in Hdr h) {
 }
 ----
 
-Functions and methods are the only P4 constructs that support
-overloading: there can exist multiple methods with the same name in
-the same scope.  When overloading is used, the compiler must be able to
-disambiguate at compile-time which method or function is being called,
-either by the number of arguments or by the names of the arguments,
-when calls are specifying argument names.  Argument type information
-is not used in disambiguating calls.
-
-Notice that overloading of abstract methods, parsers, controls, or packages is not allowed:
-
-[source,p4]
-----
-parser p(packet_in p, out bit<32> value) {
-  ...
-}
-
-// The following will cause an error about a duplicate declaration
-//parser p(packet_in p, out Headers headers) {
-//   ...
-//}
-----
-
 [#sec-abstract-methods]
 ====== Abstract methods
 
@@ -3636,6 +3684,14 @@ to bit-strings of the same width:
   and is computed by truncating the result to the output's width.
   P4 architectures may impose additional restrictions --- e.g., they may only
   allow multiplication by a non-negative integer power of two.
+* Truncating integer division, denoted by `/`.
+  The denominator must not be zero.
+  The result has the same width as the operands. Similar to multiplication,
+  P4 architectures may impose additional restrictions.
+* Modulo, denoted by `%`.
+  The denominator must not be zero.
+  The result has the same width as the operands. Similar to multiplication,
+  P4 architectures may impose additional restrictions.
 * Bitwise "and" between two bit-strings of the same width, denoted by `&`.
 * Bitwise "or" between two bit-strings of the same width, denoted by `|`.
 * Bitwise "complement" of a single bit-string, denoted by `~`.
@@ -3676,6 +3732,12 @@ Bit-strings also support the following operations:
   in which case an out of range value will be equivalent to a shift of that amount.
   An index that is not compile-time known must be a `bit<W>` type in order to ensure that
   it is non-negative.
+  Slices specified with `[L+:W]` are also l-values, which means that P4 supports
+  assigning to such a slice: `e[L+:W] = x`.
+  The effect of this statement is to set `W` bits starting from bit `L` of `e`
+  to the bit-pattern represented by `x`, and leaves all other bits of `e` unchanged.
+  If `L+W` exceeds the width of `e`, then only the bits that fall within the valid
+  range of `e` are modified.
 * Concatenation of bit-strings and/or fixed-width signed integers, denoted by `++`.
   The two operands must be either `bit<W>` or `int<W>`, and they can be of
   different signedness and width.  The result has the same signedness as the
@@ -3778,8 +3840,10 @@ expressions of type `int` must be compile-time known values.  The type
   Boolean result.
 * Numeric comparisons `+<,<=,>+`, and `>=`. These operations produce a Boolean result.
 * Multiplication, denoted by `*`.
-* Truncating integer division between positive values, denoted by `/`.
-* Modulo between positive values, denoted by `%`.
+* Truncating integer division, denoted by `/`.
+  The numerator must be non-negative and the denominator must be positive.
+* Modulo, denoted by `%`.
+  The numerator must be non-negative and the denominator must be positive.
 * Arithmetic shift left and right denoted by `<<` and `>>`. These operations produce an `int` result.
   The right operand must be either an unsigned value of type `bit<S>` or a compile-time known value that is a non-negative integer.
   The expression `a << b` is equal to latexmath:[a \times 2^b] while `a >> b`
